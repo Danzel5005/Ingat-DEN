@@ -1,0 +1,121 @@
+name: Release
+
+# Push tag v* (mis. v1.0.0) → tes, build, unggah ke draft, lalu terbitkan.
+# Tag beta (mis. v0.1.0-beta.1) terbit sebagai prerelease dan hanya sampai ke jalur beta.
+# Draft tidak terlihat oleh aplikasi, jadi rilis yang gagal di tengah jalan tidak
+# pernah sampai ke pengguna. Panduan: UPDATER.md
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  # Satu antrean: dua rilis bersamaan bisa memakai versionCode yang sama.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      # Runner memakai UTC; tes tanggal ditulis untuk zona waktu pengguna.
+      TZ: Asia/Jakarta
+      # Sidik jari kunci rilis Ingat DEN. Isi sebelum rilis pertama (UPDATER.md), lalu jangan
+      # pernah diganti: APK dengan kunci lain ditolak Android sebagai pembaruan.
+      CERT_SHA256: BELUM_DIISI
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Tag harus sama dengan versi di build.gradle
+        run: node tools/release-notes.mjs "$TAG" > "$RUNNER_TEMP/notes.md"
+
+      - name: Rilis yang sudah terbit tidak boleh ditimpa
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "false" ]; then
+            echo "::error::Rilis $TAG sudah terbit. Naikkan versi, jangan menimpa rilis lama."
+            exit 1
+          fi
+
+      - name: Pasang kunci tanda tangan
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi. Lihat UPDATER.md."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf %s "$KEYSTORE" | base64 -di > "$HOME/.android/ingat-den.jks"
+
+      - name: Tes dan build
+        working-directory: android-kotlin
+        env:
+          INGAT_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: sh ./gradlew testDebugUnitTest assembleRelease
+
+      - name: Periksa tanda tangan, buat latest.json
+        run: |
+          VERSION="${TAG#v}"
+          APK="$RUNNER_TEMP/Ingat-DEN-$VERSION.apk"
+          cp android-kotlin/app/build/outputs/apk/release/app-release.apk "$APK"
+          SIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          "$SIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
+          grep -Fq "certificate SHA-256 digest: $CERT_SHA256" "$RUNNER_TEMP/certs.txt" || {
+            echo "::error::APK ditandatangani kunci yang salah. HP pengguna akan menolaknya."; exit 1; }
+          node tools/latest-json.mjs "$APK" > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json"
+
+      - name: versionCode harus naik
+        run: |
+          NEW="$(jq -e .versionCode "$RUNNER_TEMP/latest.json")"
+          # Kedua jalur, karena HP bisa pindah dari beta ke stabil dan sebaliknya.
+          for CHANNEL in latest/download download/jalur-beta; do
+            URL="https://github.com/$GITHUB_REPOSITORY/releases/$CHANNEL/latest.json"
+            STATUS="$(curl -sSL --retry 3 -o "$RUNNER_TEMP/previous.json" -w '%{http_code}' "$URL")"
+            # 404: jalur itu belum punya rilis.
+            if [ "$STATUS" = 404 ]; then continue; fi
+            [ "$STATUS" = 200 ] || { echo "::error::$URL tidak terbaca (HTTP $STATUS)."; exit 1; }
+            OLD="$(jq -e .versionCode "$RUNNER_TEMP/previous.json")"
+            [ "$NEW" -gt "$OLD" ] || {
+              echo "::error::versionCode $NEW harus lebih besar dari $OLD ($CHANNEL), kalau tidak aplikasi mengabaikan rilis ini."; exit 1; }
+          done
+
+      # GitHub tidak punya alamat tetap untuk prerelease terbaru, jadi latest.json beta disalin ke sini.
+      # Dibuat sebelum terbit, supaya workflow yang gagal masih bisa diulang.
+      - name: Siapkan rilis jalur-beta
+        if: contains(github.ref_name, '-beta.')
+        run: |
+          gh release view jalur-beta >/dev/null 2>&1 ||
+            gh release create jalur-beta --prerelease --latest=false --title "Jalur beta" \
+              --notes "Dibaca aplikasi untuk mencari versi beta terbaru. Jangan dihapus. APK-nya ada di rilis beta masing-masing."
+
+      - name: Unggah ke draft, terbitkan setelah lengkap
+        run: |
+          VERSION="${TAG#v}"
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release upload "$TAG" --clobber "$RUNNER_TEMP/Ingat-DEN-$VERSION.apk" "$RUNNER_TEMP/latest.json"
+          ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          echo "$ASSETS"
+          for FILE in "Ingat-DEN-$VERSION.apk" latest.json; do
+            grep -Fxq "$FILE" <<< "$ASSETS" || { echo "::error::Berkas $FILE tidak ada di rilis."; exit 1; }
+          done
+          case "$TAG" in
+            *-beta.*) gh release edit "$TAG" --draft=false --prerelease --latest=false ;;
+            *) gh release edit "$TAG" --draft=false --latest ;;
+          esac
+
+      # Terakhir, supaya APK-nya pasti sudah bisa diunduh.
+      - name: Arahkan jalur beta ke versi ini
+        if: contains(github.ref_name, '-beta.')
+        run: gh release upload jalur-beta --clobber "$RUNNER_TEMP/latest.json"

@@ -1,0 +1,91 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'com.google.devtools.ksp'
+}
+
+// Kunci rilis khusus Ingat DEN. Tanpa berkas ini, assembleRelease menghasilkan APK tanpa tanda tangan.
+def releaseKey = file(System.getProperty("user.home") + "/.android/ingat-den.jks")
+
+android {
+    namespace 'com.ingatden.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.ingatden.app"
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName "0.1.0-beta.1"
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKey.exists()) {
+                storeFile releaseKey
+                storePassword System.getenv("INGAT_KEY_PASSWORD")
+                keyAlias "ingat-den"
+                keyPassword System.getenv("INGAT_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Terpasang di samping versi rilis, dengan data dan kunci sendiri.
+            applicationIdSuffix ".debug"
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            if (releaseKey.exists()) signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packaging {
+        resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+ksp {
+    // Riwayat skema ikut Git, karena migrasi database nanti dibuat dari sini.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2025.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4'
+    implementation 'androidx.core:core-ktx:1.17.0'
+    implementation 'androidx.room:room-runtime:2.8.4'
+    implementation 'androidx.room:room-ktx:2.8.4'
+    ksp 'androidx.room:room-compiler:2.8.4'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20261213'
+}

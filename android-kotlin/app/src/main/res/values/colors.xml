@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the app background, so there is no flash before the first Compose frame. -->
+    <color name="body">#F6F7F4</color>
+    <color name="brand">#277451</color>
+</resources>
